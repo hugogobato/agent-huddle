@@ -311,3 +311,66 @@ export function clampPosition(x, y, width, height, monitor, topBarHeight = 32, m
     y: Math.round(Math.min(maxY, Math.max(minY, rawY))),
   };
 }
+
+/**
+ * Compute the safe usable desktop work area for a monitor, guaranteeing the
+ * top bar inset is respected even before GNOME Shell emits workareas-changed
+ * and preserving any left/right/bottom dock insets reported by Mutter.
+ */
+export function computeWorkArea(monitor, workArea = null, topBarHeight = 36) {
+  const monX = Number.isFinite(monitor?.x) ? monitor.x : 0;
+  const monY = Number.isFinite(monitor?.y) ? monitor.y : 0;
+  const monW = Number.isFinite(monitor?.width) && monitor.width > 0 ? monitor.width : 1920;
+  const monH = Number.isFinite(monitor?.height) && monitor.height > 0 ? monitor.height : 1080;
+  const barH = Number.isFinite(topBarHeight) && topBarHeight >= 0 ? topBarHeight : 36;
+
+  const hasArea = workArea &&
+    Number.isFinite(workArea.x) &&
+    Number.isFinite(workArea.y) &&
+    Number.isFinite(workArea.width) && workArea.width > 0 &&
+    Number.isFinite(workArea.height) && workArea.height > 0;
+
+  const areaX = hasArea ? Math.max(monX, workArea.x) : monX;
+  const areaRight = hasArea ? Math.min(monX + monW, workArea.x + workArea.width) : monX + monW;
+  const areaTop = hasArea ? Math.max(workArea.y, monY + barH) : monY + barH;
+  const areaBottom = hasArea ? Math.min(monY + monH, workArea.y + workArea.height) : monY + monH;
+
+  return {
+    x: Math.round(areaX),
+    y: Math.round(areaTop),
+    width: Math.round(Math.max(320, areaRight - areaX)),
+    height: Math.round(Math.max(200, areaBottom - areaTop)),
+  };
+}
+
+/**
+ * Return true when any normal, visible (non-minimized, non-desktop/dock/DING)
+ * window overlaps the given HUD bounding rectangle.
+ */
+export function isRectOccludedByWindows(rect, windows) {
+  if (!rect || !Array.isArray(windows) || windows.length === 0)
+    return false;
+  const rx = Number(rect.x);
+  const ry = Number(rect.y);
+  const rw = Number(rect.width);
+  const rh = Number(rect.height);
+  if (!Number.isFinite(rx) || !Number.isFinite(ry) || rw <= 0 || rh <= 0)
+    return false;
+
+  for (const win of windows) {
+    if (!win || win.minimized || win.showing === false)
+      continue;
+    const type = String(win.windowType || "normal").toLowerCase();
+    if (type === "desktop" || type === "dock" || win.isDesktop || win.isDock)
+      continue;
+    const appId = String(win.gtkApplicationId || win.wmClass || "").toLowerCase();
+    if (appId.includes("rastersoft.ding"))
+      continue;
+    const f = win.rect;
+    if (!f || !Number.isFinite(f.x) || !Number.isFinite(f.y) || f.width <= 0 || f.height <= 0)
+      continue;
+    if (f.x < rx + rw && f.x + f.width > rx && f.y < ry + rh && f.y + f.height > ry)
+      return true;
+  }
+  return false;
+}

@@ -7,7 +7,9 @@ import { fileURLToPath } from "node:url";
 
 import {
   clampPosition,
+  computeWorkArea,
   defaultPosition,
+  isRectOccludedByWindows,
   pickBestWindow,
   scoreWindowMatch,
 } from "../gnome-ext/agent-huddle@local/matcher.js";
@@ -245,6 +247,44 @@ test("clampPosition computes top-left default and clamps within monitor bounds",
   assert.deepEqual(clampedBottomRight, { x: 1704, y: 834 });
 });
 
+test("computeWorkArea respects Ubuntu left dock and enforces top bar floor", () => {
+  const monitor = { x: 0, y: 0, width: 1920, height: 1080 };
+
+  // When Mutter reports left dock (x=70) and top bar (y=36)
+  const settled = computeWorkArea(monitor, { x: 70, y: 36, width: 1850, height: 1044 }, 36);
+  assert.deepEqual(settled, { x: 70, y: 36, width: 1850, height: 1044 });
+  assert.deepEqual(defaultPosition(settled, 0, 18), { x: 88, y: 54 });
+
+  // Even if Mutter initially returns y=0 before panel struts settle, top bar floor applies
+  const earlyStartup = computeWorkArea(monitor, { x: 0, y: 0, width: 1920, height: 1080 }, 36);
+  assert.deepEqual(earlyStartup, { x: 0, y: 36, width: 1920, height: 1044 });
+  assert.deepEqual(clampPosition(10, 0, 310, 180, settled, 0, 18), { x: 76, y: 42 });
+});
+
+test("isRectOccludedByWindows detects overlapping normal windows and ignores desktop/dock/minimized", () => {
+  const hud = { x: 88, y: 54, width: 310, height: 160 };
+
+  // Desktop, dock, DING, minimized, and non-overlapping windows do not occlude HUD
+  assert.equal(
+    isRectOccludedByWindows(hud, [
+      { windowType: "desktop", rect: { x: 0, y: 0, width: 1920, height: 1080 } },
+      { windowType: "dock", rect: { x: 0, y: 36, width: 70, height: 1044 } },
+      { windowType: "normal", gtkApplicationId: "com.rastersoft.ding", rect: { x: 0, y: 0, width: 1920, height: 1080 } },
+      { windowType: "normal", minimized: true, rect: { x: 80, y: 50, width: 800, height: 600 } },
+      { windowType: "normal", rect: { x: 500, y: 50, width: 800, height: 600 } },
+    ]),
+    false
+  );
+
+  // Overlapping normal browser/editor window occludes HUD
+  assert.equal(
+    isRectOccludedByWindows(hud, [
+      { windowType: "normal", wmClass: "Code", rect: { x: 70, y: 36, width: 1200, height: 900 } },
+    ]),
+    true
+  );
+});
+
 test("extension.js and matcher.js pass ESM syntax validation and non-blocking checks", () => {
   // Node parses both files as ESM cleanly without executing GNOME resource:// imports
   execFileSync(process.execPath, ["--check", EXTENSION_PATH], { stdio: "pipe" });
@@ -260,11 +300,14 @@ test("extension.js and matcher.js pass ESM syntax validation and non-blocking ch
   }
 
   const src = fs.readFileSync(EXTENSION_PATH, "utf8");
-  assert.match(src, /import\s+\{Extension\}\s+from\s+'resource:\/\/\/org\/gnome\/shell\/extensions\/extension\.js'/);
+  assert.match(src, /import\s+\{[\s\S]*Extension[\s\S]*\}\s+from\s+'resource:\/\/\/org\/gnome\/shell\/extensions\/extension\.js'/);
   assert.match(src, /import\s+Soup\s+from\s+'gi:\/\/Soup\?version=3\.0'/);
   assert.match(src, /from\s+'\.\/matcher\.js'/);
   assert.match(src, /export\s+default\s+class\s+\w+\s+extends\s+Extension/);
   assert.match(src, /load_contents_async\(/);
   assert.doesNotMatch(src, /\.load_contents\(/, "Must not use synchronous load_contents in compositor");
+  assert.match(src, /workareas-changed/);
+  assert.match(src, /alwaysOnTop/);
+  assert.match(src, /_isHeaderControl/);
   assert.match(src, /disable\(\)/);
 });

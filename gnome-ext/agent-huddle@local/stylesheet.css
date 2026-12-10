@@ -14,6 +14,43 @@
     padding: 6px 10px;
 }
 
+.ah-hud-dragging {
+    border: 1px solid rgba(96, 165, 250, 0.72);
+    box-shadow: 0 14px 36px rgba(0, 0, 0, 0.65);
+}
+
+.ah-pin-btn {
+    height: 20px;
+    padding: 0 7px;
+    border-radius: 6px;
+    font-size: 9.5px;
+    font-weight: 700;
+    letter-spacing: 0.3px;
+    color: #94a3b8;
+    background-color: rgba(255, 255, 255, 0.05);
+    border: 1px solid rgba(255, 255, 255, 0.1);
+}
+
+.ah-pin-btn:hover,
+.ah-pin-btn:focus {
+    color: #ffffff;
+    background-color: rgba(255, 255, 255, 0.14);
+    border-color: rgba(255, 255, 255, 0.24);
+}
+
+.ah-pin-btn-active {
+    color: #0b1220;
+    background-color: #d7ff3f;
+    border: 1px solid #d7ff3f;
+}
+
+.ah-pin-btn-active:hover,
+.ah-pin-btn-active:focus {
+    color: #0b1220;
+    background-color: #e4ff75;
+    border-color: #e4ff75;
+}
+
 .ah-header {
     spacing: 6px;
     padding: 1px 2px 7px 2px;

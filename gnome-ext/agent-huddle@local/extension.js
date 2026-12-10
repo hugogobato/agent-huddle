@@ -9,12 +9,19 @@ import {Extension} from 'resource:///org/gnome/shell/extensions/extension.js';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import * as PanelMenu from 'resource:///org/gnome/shell/ui/panelMenu.js';
 import * as PopupMenu from 'resource:///org/gnome/shell/ui/popupMenu.js';
-import {clampPosition, defaultPosition, pickBestWindow} from './matcher.js';
+import {
+    clampPosition,
+    computeWorkArea,
+    defaultPosition,
+    isRectOccludedByWindows,
+    pickBestWindow,
+} from './matcher.js';
 
 const HUD_WIDTH = 310;
-const DEFAULT_MARGIN = 14;
+const DEFAULT_MARGIN = 18;
 const STATE_DEBOUNCE_MS = 80;
 const WM_CMD_DEBOUNCE_MS = 40;
+const VISIBILITY_DEBOUNCE_MS = 140;
 const FALLBACK_POLL_SECONDS = 3;
 const CLOSE_ARM_SECONDS = 3;
 const WM_CMD_MAX_AGE_SECONDS = 15;
@@ -117,7 +124,7 @@ export default class AgentHuddleExtension extends Extension {
             // Directory may be read-only in unusual environments; continue gracefully.
         }
 
-        this._prefs = {x: null, y: null, collapsed: false, hidden: false};
+        this._prefs = {x: null, y: null, collapsed: false, hidden: false, alwaysOnTop: false};
         this._state = {
             updated_at: null,
             counts: {total: 0, working: 0, needs_you: 0, idle: 0},
@@ -128,11 +135,15 @@ export default class AgentHuddleExtension extends Extension {
         this._expandedIds = new Set();
         this._armedClose = new Map();
         this._processingWmCmds = new Set();
+        this._windowSignals = new Map();
 
         this._pollSource = 0;
         this._stateDebounceSource = 0;
         this._wmDebounceSource = 0;
+        this._visibilitySource = 0;
+        this._settleSource = 0;
         this._dragStageSignalId = 0;
+        this._dragGrab = null;
         this._dragState = null;
 
         this._stateDirMonitor = null;
@@ -141,10 +152,42 @@ export default class AgentHuddleExtension extends Extension {
         this._buildIndicator();
         this._buildHud();
 
+        for (const win of global.workspace_manager.get_active_workspace().list_windows())
+            this._watchWindow(win);
+        this._connect(global.display, 'window-created', (_display, win) => {
+            this._watchWindow(win);
+            this._queueVisibility();
+        });
+        this._connect(global.display, 'notify::focus-window', () => this._queueVisibility());
+        this._connect(global.workspace_manager, 'active-workspace-changed', () => {
+            for (const win of global.workspace_manager.get_active_workspace().list_windows())
+                this._watchWindow(win);
+            this._queueVisibility();
+        });
+
         this._connect(Main.overview, 'showing', () => this._syncVisibility());
         this._connect(Main.overview, 'hidden', () => this._syncVisibility());
         this._connect(Main.sessionMode, 'updated', () => this._syncVisibility());
-        this._connect(Main.layoutManager, 'monitors-changed', () => this._applyPosition(false));
+        this._connect(Main.layoutManager, 'monitors-changed', () => {
+            this._applyPosition(true);
+            this._queueVisibility();
+        });
+        this._connect(global.display, 'workareas-changed', () => {
+            this._applyPosition(true);
+            this._queueVisibility();
+        });
+        if (Main.layoutManager.panelBox) {
+            this._connect(Main.layoutManager.panelBox, 'notify::height', () => {
+                this._applyPosition(true);
+                this._queueVisibility();
+            });
+        }
+        this._settleSource = GLib.timeout_add(GLib.PRIORITY_DEFAULT, 800, () => {
+            this._settleSource = 0;
+            this._applyPosition(true);
+            this._syncVisibility();
+            return GLib.SOURCE_REMOVE;
+        });
 
         this._startMonitors();
         this._loadPrefsAsync();
@@ -165,11 +208,22 @@ export default class AgentHuddleExtension extends Extension {
         this._enabled = false;
         this._stopDrag();
 
-        for (const sourceName of ['_pollSource', '_stateDebounceSource', '_wmDebounceSource']) {
+        for (const sourceName of ['_pollSource', '_stateDebounceSource', '_wmDebounceSource', '_visibilitySource', '_settleSource']) {
             if (this[sourceName])
                 GLib.Source.remove(this[sourceName]);
             this[sourceName] = 0;
         }
+
+        for (const [win, ids] of this._windowSignals) {
+            for (const id of ids) {
+                try {
+                    win.disconnect(id);
+                } catch (_err) {
+                    // Window may already be disposed
+                }
+            }
+        }
+        this._windowSignals.clear();
 
         for (const timeoutId of this._armedClose.values()) {
             if (timeoutId)
@@ -223,6 +277,7 @@ export default class AgentHuddleExtension extends Extension {
 
         this._header = null;
         this._headerCount = null;
+        this._pinBtn = null;
         this._collapseBtn = null;
         this._hideBtn = null;
         this._scrollView = null;
@@ -230,6 +285,7 @@ export default class AgentHuddleExtension extends Extension {
         this._panelDot = null;
         this._panelLabel = null;
         this._summaryItem = null;
+        this._alwaysOnTopItem = null;
         this._toggleVisItem = null;
         this._toggleCollapseItem = null;
         this._lastStateRaw = null;
@@ -244,8 +300,55 @@ export default class AgentHuddleExtension extends Extension {
     }
 
     _getTopBarHeight() {
-        const panelHeight = Main.panel?.height;
-        return Number.isFinite(panelHeight) && panelHeight > 0 ? panelHeight : 32;
+        const panelHeight = Math.max(
+            Main.panel?.height || 0,
+            Main.layoutManager.panelBox?.height || 0,
+            36
+        );
+        return Number.isFinite(panelHeight) && panelHeight > 0 ? panelHeight : 36;
+    }
+
+    _getWorkArea() {
+        const monitor = Main.layoutManager.primaryMonitor;
+        if (!monitor)
+            return {x: 0, y: this._getTopBarHeight(), width: 1920, height: 1044};
+        let rawArea = null;
+        try {
+            rawArea = Main.layoutManager.getWorkAreaForMonitor(monitor.index);
+        } catch (_err) {
+            rawArea = null;
+        }
+        return computeWorkArea(monitor, rawArea, this._getTopBarHeight());
+    }
+
+    _watchWindow(win) {
+        if (!win || this._windowSignals.has(win))
+            return;
+        const ids = ['position-changed', 'size-changed', 'notify::minimized'].map(
+            sig => win.connect(sig, () => this._queueVisibility())
+        );
+        ids.push(win.connect('unmanaged', () => {
+            for (const id of this._windowSignals.get(win) ?? []) {
+                try {
+                    win.disconnect(id);
+                } catch (_err) {
+                    // ignore
+                }
+            }
+            this._windowSignals.delete(win);
+            this._queueVisibility();
+        }));
+        this._windowSignals.set(win, ids);
+    }
+
+    _queueVisibility() {
+        if (!this._enabled || this._visibilitySource)
+            return;
+        this._visibilitySource = GLib.timeout_add(GLib.PRIORITY_DEFAULT, VISIBILITY_DEBOUNCE_MS, () => {
+            this._visibilitySource = 0;
+            this._syncVisibility();
+            return GLib.SOURCE_REMOVE;
+        });
     }
 
     _buildIndicator() {
@@ -273,6 +376,12 @@ export default class AgentHuddleExtension extends Extension {
         this._indicator.menu.addMenuItem(this._summaryItem);
         this._indicator.menu.addMenuItem(new PopupMenu.PopupSeparatorMenuItem());
 
+        this._alwaysOnTopItem = new PopupMenu.PopupSwitchMenuItem('Float Above Windows', Boolean(this._prefs.alwaysOnTop));
+        this._connect(this._alwaysOnTopItem, 'toggled', (_item, state) => {
+            this._setAlwaysOnTop(Boolean(state), true);
+        });
+        this._indicator.menu.addMenuItem(this._alwaysOnTopItem);
+
         this._toggleVisItem = new PopupMenu.PopupMenuItem('Hide HUD');
         this._connect(this._toggleVisItem, 'activate', () => {
             this._prefs.hidden = !this._prefs.hidden;
@@ -290,10 +399,8 @@ export default class AgentHuddleExtension extends Extension {
 
         const resetItem = new PopupMenu.PopupMenuItem('Reset Position to Top-Left');
         this._connect(resetItem, 'activate', () => {
-            const monitor = Main.layoutManager.primaryMonitor;
-            const pos = defaultPosition(monitor, this._getTopBarHeight(), DEFAULT_MARGIN);
-            this._prefs.x = pos.x;
-            this._prefs.y = pos.y;
+            this._prefs.x = null;
+            this._prefs.y = null;
             this._prefs.hidden = false;
             this._applyPosition(true);
             this._syncVisibility();
@@ -332,6 +439,16 @@ export default class AgentHuddleExtension extends Extension {
             y_align: Clutter.ActorAlign.CENTER,
         });
 
+        this._pinBtn = new St.Button({
+            label: 'Desk',
+            can_focus: false,
+            style_class: 'ah-pin-btn',
+            y_align: Clutter.ActorAlign.CENTER,
+        });
+        this._connect(this._pinBtn, 'clicked', () => {
+            this._setAlwaysOnTop(!this._prefs.alwaysOnTop, true);
+        });
+
         this._collapseBtn = new St.Button({
             label: '−',
             can_focus: false,
@@ -358,6 +475,7 @@ export default class AgentHuddleExtension extends Extension {
         this._header.add_child(grip);
         this._header.add_child(title);
         this._header.add_child(this._headerCount);
+        this._header.add_child(this._pinBtn);
         this._header.add_child(this._collapseBtn);
         this._header.add_child(this._hideBtn);
         this._connect(this._header, 'button-press-event', (_actor, event) => this._onHeaderPress(event));
@@ -389,22 +507,46 @@ export default class AgentHuddleExtension extends Extension {
         this._syncVisibility();
     }
 
+    _isHeaderControl(actor) {
+        if (!actor)
+            return false;
+        for (const btn of [this._pinBtn, this._collapseBtn, this._hideBtn]) {
+            if (!btn)
+                continue;
+            if (actor === btn)
+                return true;
+            try {
+                if (btn.contains(actor))
+                    return true;
+            } catch (_err) {
+                // Ignore invalid descendant check
+            }
+        }
+        return false;
+    }
+
     _onHeaderPress(event) {
         if (!this._enabled || !this._hud)
             return Clutter.EVENT_PROPAGATE;
         if (event.get_button() !== Clutter.BUTTON_PRIMARY)
             return Clutter.EVENT_PROPAGATE;
 
-        const source = event.get_source();
-        if (source === this._collapseBtn || source === this._hideBtn ||
-            this._collapseBtn?.contains(source) || this._hideBtn?.contains(source)) {
+        const source = typeof event.get_source === 'function' ? event.get_source() : null;
+        if (source && this._isHeaderControl(source))
             return Clutter.EVENT_PROPAGATE;
-        }
 
         const [startX, startY] = event.get_coords();
         const [actorX, actorY] = this._hud.get_position();
         this._stopDrag();
         this._dragState = {startX, startY, actorX, actorY};
+        this._updateHudStyle();
+
+        try {
+            if (typeof global.stage.grab === 'function')
+                this._dragGrab = global.stage.grab(this._hud);
+        } catch (_err) {
+            this._dragGrab = null;
+        }
 
         this._dragStageSignalId = global.stage.connect('captured-event', (_stage, ev) => {
             if (!this._enabled || !this._dragState || !this._hud) {
@@ -414,15 +556,15 @@ export default class AgentHuddleExtension extends Extension {
             const evType = ev.type();
             if (evType === Clutter.EventType.MOTION) {
                 const [curX, curY] = ev.get_coords();
-                const monitor = Main.layoutManager.primaryMonitor;
+                const workArea = this._getWorkArea();
                 const [hudW, hudH] = this._hud.get_transformed_size();
                 const pos = clampPosition(
                     this._dragState.actorX + (curX - this._dragState.startX),
                     this._dragState.actorY + (curY - this._dragState.startY),
                     hudW || HUD_WIDTH,
                     hudH || 120,
-                    monitor,
-                    this._getTopBarHeight(),
+                    workArea,
+                    0,
                     DEFAULT_MARGIN
                 );
                 this._hud.set_position(pos.x, pos.y);
@@ -434,6 +576,13 @@ export default class AgentHuddleExtension extends Extension {
                 this._prefs.y = Math.round(finalY);
                 this._stopDrag();
                 this._savePrefsAsync();
+                this._syncVisibility();
+                return Clutter.EVENT_STOP;
+            }
+            if (evType === Clutter.EventType.KEY_PRESS && ev.get_key_symbol() === Clutter.KEY_Escape) {
+                this._hud.set_position(this._dragState.actorX, this._dragState.actorY);
+                this._stopDrag();
+                this._syncVisibility();
                 return Clutter.EVENT_STOP;
             }
             return Clutter.EVENT_PROPAGATE;
@@ -451,16 +600,33 @@ export default class AgentHuddleExtension extends Extension {
             }
             this._dragStageSignalId = 0;
         }
+        if (this._dragGrab) {
+            try {
+                this._dragGrab.dismiss();
+            } catch (_err) {
+                // ignore
+            }
+            this._dragGrab = null;
+        }
         this._dragState = null;
+        this._updateHudStyle();
+    }
+
+    _updateHudStyle() {
+        if (!this._hud)
+            return;
+        const classes = ['ah-hud'];
+        if (this._prefs.collapsed)
+            classes.push('ah-hud-collapsed');
+        if (this._dragState)
+            classes.push('ah-hud-dragging');
+        this._hud.style_class = classes.join(' ');
     }
 
     _applyPosition(useDefaultWhenUnset) {
         if (!this._hud)
             return;
-        const monitor = Main.layoutManager.primaryMonitor;
-        if (!monitor)
-            return;
-        const topBarHeight = this._getTopBarHeight();
+        const workArea = this._getWorkArea();
         const [hudW, hudH] = this._hud.get_transformed_size();
         const targetX = useDefaultWhenUnset && !Number.isFinite(this._prefs.x) ? null : this._prefs.x;
         const targetY = useDefaultWhenUnset && !Number.isFinite(this._prefs.y) ? null : this._prefs.y;
@@ -469,14 +635,29 @@ export default class AgentHuddleExtension extends Extension {
             targetY,
             hudW || HUD_WIDTH,
             hudH || 120,
-            monitor,
-            topBarHeight,
+            workArea,
+            0,
             DEFAULT_MARGIN
         );
         this._hud.set_position(pos.x, pos.y);
 
-        const maxScrollHeight = Math.max(180, Math.min(520, monitor.height - topBarHeight - 120));
+        const maxScrollHeight = Math.max(180, Math.min(520, workArea.height - 120));
         this._scrollView?.set_style(`max-height: ${maxScrollHeight}px;`);
+    }
+
+    _setAlwaysOnTop(alwaysOnTop, persist) {
+        this._prefs.alwaysOnTop = Boolean(alwaysOnTop);
+        if (this._pinBtn) {
+            this._pinBtn.label = this._prefs.alwaysOnTop ? 'Top' : 'Desk';
+            this._pinBtn.style_class = this._prefs.alwaysOnTop
+                ? 'ah-pin-btn ah-pin-btn-active'
+                : 'ah-pin-btn';
+        }
+        if (this._alwaysOnTopItem)
+            this._alwaysOnTopItem.setToggleState(this._prefs.alwaysOnTop);
+        this._syncVisibility();
+        if (persist)
+            this._savePrefsAsync();
     }
 
     _setCollapsed(collapsed, persist) {
@@ -485,22 +666,47 @@ export default class AgentHuddleExtension extends Extension {
             this._scrollView.visible = !this._prefs.collapsed;
         if (this._collapseBtn)
             this._collapseBtn.label = this._prefs.collapsed ? '+' : '−';
-        if (this._hud) {
-            this._hud.style_class = this._prefs.collapsed ? 'ah-hud ah-hud-collapsed' : 'ah-hud';
-        }
+        this._updateHudStyle();
         if (this._header) {
             this._header.style_class = this._prefs.collapsed ? 'ah-header ah-header-collapsed' : 'ah-header';
         }
         this._updateIndicator();
+        this._syncVisibility();
         if (persist)
             this._savePrefsAsync();
+    }
+
+    _isOccludedByOpenWindows() {
+        if (!this._hud)
+            return false;
+        const [x, y] = this._hud.get_position();
+        const [tw, th] = this._hud.get_transformed_size();
+        const width = tw > 0 ? tw : HUD_WIDTH;
+        const height = th > 0 ? th : (this._prefs.collapsed ? 40 : 120);
+        const rawWindows = global.workspace_manager.get_active_workspace().list_windows();
+        const candidates = rawWindows.map(w => {
+            const frame = w.get_frame_rect();
+            return {
+                minimized: Boolean(w.minimized),
+                showing: typeof w.showing_on_its_workspace === 'function' ? w.showing_on_its_workspace() : true,
+                windowType: windowTypeToString(w.get_window_type()),
+                gtkApplicationId: typeof w.get_gtk_application_id === 'function' ? (w.get_gtk_application_id() ?? '') : '',
+                wmClass: typeof w.get_wm_class === 'function' ? (w.get_wm_class() ?? '') : '',
+                rect: {x: frame.x, y: frame.y, width: frame.width, height: frame.height},
+            };
+        });
+        return isRectOccludedByWindows({x, y, width, height}, candidates);
     }
 
     _syncVisibility() {
         if (!this._hud)
             return;
         const blocked = Main.overview.visible || Main.sessionMode.isLocked || Main.sessionMode.isGreeter;
-        this._hud.visible = !blocked && !this._prefs.hidden;
+        let visible = !blocked && !this._prefs.hidden;
+        if (visible && !this._prefs.alwaysOnTop && !this._dragState) {
+            visible = !this._isOccludedByOpenWindows();
+        }
+        this._hud.visible = visible;
     }
 
     _startMonitors() {
@@ -574,7 +780,10 @@ export default class AgentHuddleExtension extends Extension {
                         this._prefs.collapsed = parsed.collapsed;
                     if (typeof parsed.hidden === 'boolean')
                         this._prefs.hidden = parsed.hidden;
+                    if (typeof parsed.alwaysOnTop === 'boolean')
+                        this._prefs.alwaysOnTop = parsed.alwaysOnTop;
                 }
+                this._setAlwaysOnTop(this._prefs.alwaysOnTop, false);
                 this._setCollapsed(this._prefs.collapsed, false);
                 this._applyPosition(true);
                 this._syncVisibility();
@@ -598,6 +807,7 @@ export default class AgentHuddleExtension extends Extension {
             y: this._prefs.y,
             collapsed: Boolean(this._prefs.collapsed),
             hidden: Boolean(this._prefs.hidden),
+            alwaysOnTop: Boolean(this._prefs.alwaysOnTop),
         }, null, 2) + '\n';
         const file = Gio.File.new_for_path(this._prefsFilePath);
         const bytes = new GLib.Bytes(TEXT_ENCODER.encode(payload));
