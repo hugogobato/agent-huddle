@@ -283,6 +283,7 @@ export class Store {
       tmux_pane: "",
       kitty_window_id: "",
       wezterm_pane: "",
+      tty_path: "",
       transcript_path: null,
       last_seen: now,
       ended_at: null,
@@ -353,6 +354,9 @@ export class Store {
     }
     if (typeof payload.wezterm_pane === "string" && payload.wezterm_pane) {
       a.wezterm_pane = payload.wezterm_pane;
+    }
+    if (typeof payload.tty_path === "string" && /^\/dev\/pts\/\d+$/.test(payload.tty_path.trim())) {
+      a.tty_path = payload.tty_path.trim();
     }
     if (typeof payload.transcript_path === "string" && payload.transcript_path.trim()) {
       a.transcript_path = payload.transcript_path.trim();
@@ -587,6 +591,7 @@ export class Store {
       tmux_pane: a.tmux_pane,
       kitty_window_id: a.kitty_window_id,
       wezterm_pane: a.wezterm_pane,
+      tty_path: a.tty_path,
       at,
     };
     const wmCommandFile = this._writeCommandFile("wm-commands", wmCommand, now);
@@ -736,6 +741,7 @@ export class Store {
         agent_pid: a.agent_pid,
         agent_ppid: a.agent_ppid,
         ancestor_pids: [...a.ancestor_pids],
+        tty_path: a.tty_path,
         last_seen: a.last_seen,
         ended_at: a.ended_at,
         actions: a.actions.slice(-MAX_ACTIONS).map((act) => ({

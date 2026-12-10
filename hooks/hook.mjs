@@ -84,6 +84,33 @@ export function parseProcStat(statText) {
 }
 
 /**
+ * Decode Linux /proc/<pid>/stat tty_nr field into /dev/pts/<minor> for Unix98 PTYs.
+ */
+export function decodePtyPath(ttyNr) {
+  const n = Number(ttyNr);
+  if (!Number.isInteger(n) || n <= 0) return "";
+  const major = (n >> 8) & 0xfff;
+  const minor = (n & 0xff) | ((n >> 12) & 0xfff00);
+  if (major >= 136 && major <= 143) {
+    return `/dev/pts/${minor}`;
+  }
+  return "";
+}
+
+/**
+ * Extract /dev/pts/<N> directly from a raw /proc/<pid>/stat line, if attached to a Unix98 PTY.
+ */
+export function parseProcStatTtyPath(statText) {
+  if (typeof statText !== "string") return "";
+  const closeIdx = statText.lastIndexOf(")");
+  if (closeIdx < 0) return "";
+  const rest = statText.slice(closeIdx + 1).trim().split(/\s+/);
+  // rest: [0]=state, [1]=ppid, [2]=pgrp, [3]=session, [4]=tty_nr
+  if (rest.length < 5) return "";
+  return decodePtyPath(rest[4]);
+}
+
+/**
  * Parse NUL-separated /proc/<pid>/cmdline content into argv array.
  */
 export function parseProcCmdline(cmdlineText) {
@@ -286,6 +313,7 @@ export function inspectProcessTree(startPid = process.ppid, options = {}) {
       ppid: parsed.ppid,
       comm: parsed.comm,
       args,
+      tty_path: parseProcStatTtyPath(statText),
     });
 
     pid = parsed.ppid;
@@ -320,6 +348,17 @@ export function inspectProcessTree(startPid = process.ppid, options = {}) {
       chosen.anc.args.some((a) => typeof a === "string" && a.includes("stream-json"))
   );
 
+  // Pick tty_path starting from the matched agent process (and walking up to its shell),
+  // avoiding any child sub-PTY spawned for tool execution.
+  let tty_path = "";
+  const startIdx = chosen ? ancestors.indexOf(chosen.anc) : 0;
+  for (let i = Math.max(0, startIdx); i < ancestors.length; i += 1) {
+    if (ancestors[i].tty_path) {
+      tty_path = ancestors[i].tty_path;
+      break;
+    }
+  }
+
   const termEnv = detectTerminalEnv(env, ancestors);
 
   return {
@@ -328,6 +367,7 @@ export function inspectProcessTree(startPid = process.ppid, options = {}) {
     ancestor_pids,
     detected_agent,
     panel,
+    tty_path,
     in_vscode: termEnv.in_vscode,
     terminal_app: termEnv.terminal_app,
     tmux_pane: termEnv.tmux_pane,
@@ -530,6 +570,7 @@ export function normalizeEvent(raw, { agent = null, eventOverride = null, procIn
     tmux_pane: typeof procInfo?.tmux_pane === "string" ? procInfo.tmux_pane : "",
     kitty_window_id: typeof procInfo?.kitty_window_id === "string" ? procInfo.kitty_window_id : "",
     wezterm_pane: typeof procInfo?.wezterm_pane === "string" ? procInfo.wezterm_pane : "",
+    tty_path: typeof procInfo?.tty_path === "string" ? procInfo.tty_path : "",
   };
 
   if (prompt) payload.prompt = prompt;

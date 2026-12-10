@@ -9,12 +9,14 @@ import { fileURLToPath } from "node:url";
 
 import { createDaemonServer } from "../daemon/server.mjs";
 import {
+  decodePtyPath,
   detectTerminalEnv,
   getStateDir,
   inspectProcessTree,
   normalizeEvent,
   parseCliArgs,
   parseProcStat,
+  parseProcStatTtyPath,
 } from "../hooks/hook.mjs";
 import {
   AGY_FLAT_EVENTS,
@@ -155,6 +157,7 @@ test("normalizeEvent: Claude Code, Codex CLI (incl. Interrupt), and Antigravity 
     tmux_pane: "",
     kitty_window_id: "",
     wezterm_pane: "",
+    tty_path: "",
   });
 
   // Codex Interrupt -> Stop, thread_id fallback
@@ -307,6 +310,12 @@ test("process tree inspection: live /proc walk, tricky comm parsing, and mocked 
     state: "S",
     ppid: 4321,
   });
+
+  // Decode Unix98 PTY tty_nr (major 136 = 34816 -> /dev/pts/0, 34819 -> /dev/pts/3)
+  assert.equal(decodePtyPath(34816), "/dev/pts/0");
+  assert.equal(decodePtyPath(34819), "/dev/pts/3");
+  assert.equal(decodePtyPath(0), "");
+  assert.equal(parseProcStatTtyPath("87223 (agy) S 87118 87223 87118 34816 -1 4194304"), "/dev/pts/0");
 
   // Live /proc walk from current process.pid
   const live = inspectProcessTree(process.pid);

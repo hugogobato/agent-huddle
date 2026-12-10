@@ -1,7 +1,12 @@
 import { execFile } from "node:child_process";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 
 const DEFAULT_TIMEOUT_MS = 1200;
+const PTYXIS_TAB_TIMEOUT_MS = 2500;
+const THIS_DIR = path.dirname(fileURLToPath(import.meta.url));
+const PTYXIS_TAB_HELPER = path.join(THIS_DIR, "focus-ptyxis-tab.py");
+const PTS_PATH_RE = /^\/dev\/pts\/\d+$/;
 
 const WM_CLASS_MAP = {
   vscode: "code",
@@ -117,6 +122,24 @@ export function buildFocusPlan(wmCommand, env = process.env) {
       kind: "wezterm",
       cmd: "wezterm",
       args: ["cli", "activate-pane", "--pane-id", weztermPane],
+    });
+  }
+
+  const ttyPath = typeof cmd.tty_path === "string" ? cmd.tty_path.trim() : "";
+  const termApp = String(cmd.terminal_app || "").trim().toLowerCase();
+  if (
+    !cmd.in_vscode &&
+    !tmuxPane &&
+    !kittyId &&
+    !weztermPane &&
+    PTS_PATH_RE.test(ttyPath) &&
+    (termApp === "ptyxis" || termApp === "gnome-terminal" || termApp === "terminal")
+  ) {
+    terminalSteps.push({
+      kind: "ptyxis-tab",
+      cmd: "python3",
+      args: [PTYXIS_TAB_HELPER, "--tty", ttyPath, "--app", termApp],
+      timeoutMs: PTYXIS_TAB_TIMEOUT_MS,
     });
   }
 
@@ -254,7 +277,8 @@ export async function focusWindow(wmCommand, _agent, opts = {}) {
 
   for (const step of plan.terminalSteps) {
     try {
-      const res = await runner(step.cmd, step.args, { timeoutMs, env, step });
+      const stepTimeout = step.timeoutMs || timeoutMs;
+      const res = await runner(step.cmd, step.args, { timeoutMs: stepTimeout, env, step });
       terminalResults.push({ step, ...res });
     } catch (err) {
       terminalResults.push({ step, ok: false, error: err?.message || String(err) });

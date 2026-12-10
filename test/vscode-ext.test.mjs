@@ -564,6 +564,36 @@ describe("linux-wm/focus-window.mjs", () => {
     ]);
   });
 
+  it("buildFocusPlan schedules Ptyxis/GNOME Terminal tab focusing when valid tty_path is present", () => {
+    const plan = buildFocusPlan(
+      {
+        in_vscode: false,
+        terminal_app: "ptyxis",
+        tty_path: "/dev/pts/3",
+        project: "hugo",
+      },
+      { XDG_SESSION_TYPE: "wayland", WAYLAND_DISPLAY: "wayland-0" }
+    );
+    assert.equal(plan.terminalSteps.length, 1);
+    assert.equal(plan.terminalSteps[0].kind, "ptyxis-tab");
+    assert.equal(plan.terminalSteps[0].cmd, "python3");
+    assert.ok(plan.terminalSteps[0].args[0].endsWith("focus-ptyxis-tab.py"));
+    assert.deepEqual(plan.terminalSteps[0].args.slice(1), ["--tty", "/dev/pts/3", "--app", "ptyxis"]);
+
+    // Reject invalid tty_path or VS Code sessions
+    const rejected = buildFocusPlan(
+      { in_vscode: false, terminal_app: "ptyxis", tty_path: "/etc/passwd" },
+      { XDG_SESSION_TYPE: "wayland", WAYLAND_DISPLAY: "wayland-0" }
+    );
+    assert.equal(rejected.terminalSteps.length, 0);
+
+    const vscodePlan = buildFocusPlan(
+      { in_vscode: true, terminal_app: "vscode", tty_path: "/dev/pts/3" },
+      { XDG_SESSION_TYPE: "wayland", WAYLAND_DISPLAY: "wayland-0" }
+    );
+    assert.equal(vscodePlan.terminalSteps.length, 0);
+  });
+
   it("focusWindow never throws even if runner throws", async () => {
     const res = await focusWindow(
       { tmux_pane: "%2", terminal_app: "kitty", kitty_window_id: "5" },
