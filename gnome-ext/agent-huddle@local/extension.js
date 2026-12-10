@@ -142,8 +142,7 @@ export default class AgentHuddleExtension extends Extension {
         this._wmDebounceSource = 0;
         this._visibilitySource = 0;
         this._settleSource = 0;
-        this._dragStageSignalId = 0;
-        this._dragGrab = null;
+        this._dragPollSource = 0;
         this._dragState = null;
 
         this._stateDirMonitor = null;
@@ -276,6 +275,7 @@ export default class AgentHuddleExtension extends Extension {
         }
 
         this._header = null;
+        this._dragHandle = null;
         this._headerCount = null;
         this._pinBtn = null;
         this._collapseBtn = null;
@@ -422,8 +422,15 @@ export default class AgentHuddleExtension extends Extension {
 
         this._header = new St.BoxLayout({
             x_expand: true,
-            reactive: true,
+            reactive: false,
             style_class: 'ah-header',
+            y_align: Clutter.ActorAlign.CENTER,
+        });
+
+        this._dragHandle = new St.BoxLayout({
+            x_expand: true,
+            reactive: true,
+            style_class: 'ah-drag-handle',
             y_align: Clutter.ActorAlign.CENTER,
         });
 
@@ -437,6 +444,15 @@ export default class AgentHuddleExtension extends Extension {
             text: '0',
             style_class: 'ah-header-count',
             y_align: Clutter.ActorAlign.CENTER,
+        });
+
+        this._dragHandle.add_child(grip);
+        this._dragHandle.add_child(title);
+        this._dragHandle.add_child(this._headerCount);
+        this._connect(this._dragHandle, 'button-press-event', (_actor, event) => this._onDragStart(event));
+        this._connect(this._dragHandle, 'button-release-event', () => {
+            this._finishDrag();
+            return Clutter.EVENT_PROPAGATE;
         });
 
         this._pinBtn = new St.Button({
@@ -472,13 +488,10 @@ export default class AgentHuddleExtension extends Extension {
             this._savePrefsAsync();
         });
 
-        this._header.add_child(grip);
-        this._header.add_child(title);
-        this._header.add_child(this._headerCount);
+        this._header.add_child(this._dragHandle);
         this._header.add_child(this._pinBtn);
         this._header.add_child(this._collapseBtn);
         this._header.add_child(this._hideBtn);
-        this._connect(this._header, 'button-press-event', (_actor, event) => this._onHeaderPress(event));
 
         this._hud.add_child(this._header);
 
@@ -507,106 +520,72 @@ export default class AgentHuddleExtension extends Extension {
         this._syncVisibility();
     }
 
-    _isHeaderControl(actor) {
-        if (!actor)
-            return false;
-        for (const btn of [this._pinBtn, this._collapseBtn, this._hideBtn]) {
-            if (!btn)
-                continue;
-            if (actor === btn)
-                return true;
-            try {
-                if (btn.contains(actor))
-                    return true;
-            } catch (_err) {
-                // Ignore invalid descendant check
-            }
-        }
-        return false;
-    }
-
-    _onHeaderPress(event) {
+    _onDragStart(event) {
         if (!this._enabled || !this._hud)
             return Clutter.EVENT_PROPAGATE;
         if (event.get_button() !== Clutter.BUTTON_PRIMARY)
             return Clutter.EVENT_PROPAGATE;
 
-        const source = typeof event.get_source === 'function' ? event.get_source() : null;
-        if (source && this._isHeaderControl(source))
-            return Clutter.EVENT_PROPAGATE;
-
-        const [startX, startY] = event.get_coords();
+        const [startX, startY] = global.get_pointer();
         const [actorX, actorY] = this._hud.get_position();
         this._stopDrag();
-        this._dragState = {startX, startY, actorX, actorY};
+        this._dragState = {startX, startY, actorX, actorY, moved: false};
         this._updateHudStyle();
 
-        try {
-            if (typeof global.stage.grab === 'function')
-                this._dragGrab = global.stage.grab(this._hud);
-        } catch (_err) {
-            this._dragGrab = null;
-        }
-
-        this._dragStageSignalId = global.stage.connect('captured-event', (_stage, ev) => {
+        // Poll global pointer without ever grabbing the stage or intercepting global events,
+        // so desktop clicks/double-clicks and HUD buttons can never be blocked or stuck.
+        this._dragPollSource = GLib.timeout_add(GLib.PRIORITY_DEFAULT, 16, () => {
             if (!this._enabled || !this._dragState || !this._hud) {
                 this._stopDrag();
-                return Clutter.EVENT_PROPAGATE;
+                return GLib.SOURCE_REMOVE;
             }
-            const evType = ev.type();
-            if (evType === Clutter.EventType.MOTION) {
-                const [curX, curY] = ev.get_coords();
-                const workArea = this._getWorkArea();
-                const [hudW, hudH] = this._hud.get_transformed_size();
-                const pos = clampPosition(
-                    this._dragState.actorX + (curX - this._dragState.startX),
-                    this._dragState.actorY + (curY - this._dragState.startY),
-                    hudW || HUD_WIDTH,
-                    hudH || 120,
-                    workArea,
-                    0,
-                    DEFAULT_MARGIN
-                );
-                this._hud.set_position(pos.x, pos.y);
-                return Clutter.EVENT_STOP;
+            const [curX, curY, mods] = global.get_pointer();
+            if ((mods & Clutter.ModifierType.BUTTON1_MASK) === 0) {
+                this._finishDrag();
+                return GLib.SOURCE_REMOVE;
             }
-            if (evType === Clutter.EventType.BUTTON_RELEASE) {
-                const [finalX, finalY] = this._hud.get_position();
-                this._prefs.x = Math.round(finalX);
-                this._prefs.y = Math.round(finalY);
-                this._stopDrag();
-                this._savePrefsAsync();
-                this._syncVisibility();
-                return Clutter.EVENT_STOP;
-            }
-            if (evType === Clutter.EventType.KEY_PRESS && ev.get_key_symbol() === Clutter.KEY_Escape) {
-                this._hud.set_position(this._dragState.actorX, this._dragState.actorY);
-                this._stopDrag();
-                this._syncVisibility();
-                return Clutter.EVENT_STOP;
-            }
-            return Clutter.EVENT_PROPAGATE;
+            const dx = curX - this._dragState.startX;
+            const dy = curY - this._dragState.startY;
+            if (Math.abs(dx) > 2 || Math.abs(dy) > 2)
+                this._dragState.moved = true;
+            if (!this._dragState.moved)
+                return GLib.SOURCE_CONTINUE;
+
+            const workArea = this._getWorkArea();
+            const [hudW, hudH] = this._hud.get_transformed_size();
+            const pos = clampPosition(
+                this._dragState.actorX + dx,
+                this._dragState.actorY + dy,
+                hudW || HUD_WIDTH,
+                hudH || 120,
+                workArea,
+                0,
+                DEFAULT_MARGIN
+            );
+            this._hud.set_position(pos.x, pos.y);
+            return GLib.SOURCE_CONTINUE;
         });
 
         return Clutter.EVENT_STOP;
     }
 
-    _stopDrag() {
-        if (this._dragStageSignalId) {
-            try {
-                global.stage.disconnect(this._dragStageSignalId);
-            } catch (_err) {
-                // ignore
-            }
-            this._dragStageSignalId = 0;
+    _finishDrag() {
+        const wasMoved = Boolean(this._dragState?.moved);
+        const hud = this._hud;
+        this._stopDrag();
+        if (wasMoved && hud) {
+            const [finalX, finalY] = hud.get_position();
+            this._prefs.x = Math.round(finalX);
+            this._prefs.y = Math.round(finalY);
+            this._savePrefsAsync();
         }
-        if (this._dragGrab) {
-            try {
-                this._dragGrab.dismiss();
-            } catch (_err) {
-                // ignore
-            }
-            this._dragGrab = null;
+        this._syncVisibility();
+    }
+
+    _stopDrag() {
+        if (this._dragPollSource) {
+            GLib.Source.remove(this._dragPollSource);
+            this._dragPollSource = 0;
         }
         this._dragState = null;
         this._updateHudStyle();

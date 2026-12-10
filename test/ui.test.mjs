@@ -308,6 +308,8 @@ test("extension.js and matcher.js pass ESM syntax validation and non-blocking ch
   assert.doesNotMatch(src, /\.load_contents\(/, "Must not use synchronous load_contents in compositor");
   assert.match(src, /workareas-changed/);
   assert.match(src, /alwaysOnTop/);
-  assert.match(src, /_isHeaderControl/);
+  assert.match(src, /_dragHandle/);
+  assert.doesNotMatch(src, /global\.stage\.grab\(/, "Must never grab the global stage (can break desktop clicks)");
+  assert.doesNotMatch(src, /captured-event/, "Must not hook global stage captured-event");
   assert.match(src, /disable\(\)/);
 });
