@@ -1,0 +1,14 @@
+{
+  "name": "agent-huddle",
+  "version": "0.3.0",
+  "description": "Lightweight desktop HUD for Claude Code, Codex CLI, and Antigravity sessions on Ubuntu Linux",
+  "type": "module",
+  "engines": {
+    "node": ">=22.0.0"
+  },
+  "scripts": {
+    "test": "node --test test/*.test.mjs",
+    "test:all": "./test/run-all.sh"
+  },
+  "license": "MIT"
+}

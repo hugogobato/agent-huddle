@@ -1,8 +1,8 @@
 {
   "name": "agent-huddle",
   "displayName": "Agent Huddle helper",
-  "description": "Lets the Agent Huddle desktop widget jump to and close Claude Code sessions in VS Code.",
-  "version": "0.2.0",
+  "description": "Lets the Agent Huddle desktop HUD jump to and close Claude Code, Codex CLI, and Antigravity (agy) sessions in VS Code terminals.",
+  "version": "0.3.0",
   "publisher": "agent-huddle",
   "license": "MIT",
   "repository": {

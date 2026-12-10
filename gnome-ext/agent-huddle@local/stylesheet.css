@@ -1,0 +1,330 @@
+/* Agent Huddle — GNOME Shell 50 Top-Left Floating HUD Stylesheet */
+
+.ah-hud {
+    width: 310px;
+    padding: 8px 10px;
+    border-radius: 12px;
+    background-color: rgba(18, 20, 26, 0.92);
+    border: 1px solid rgba(255, 255, 255, 0.12);
+    color: #eef2f7;
+    box-shadow: 0 10px 28px rgba(0, 0, 0, 0.48);
+}
+
+.ah-hud-collapsed {
+    padding: 6px 10px;
+}
+
+.ah-header {
+    spacing: 6px;
+    padding: 1px 2px 7px 2px;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.ah-header-collapsed {
+    padding: 0 2px;
+    border-bottom: 0 solid transparent;
+}
+
+.ah-drag-grip {
+    font-size: 11px;
+    color: rgba(148, 163, 184, 0.7);
+}
+
+.ah-title {
+    font-size: 11px;
+    font-weight: 700;
+    letter-spacing: 0.7px;
+    color: #dbe4f0;
+}
+
+.ah-header-count {
+    font-size: 10px;
+    font-weight: 700;
+    color: #cbd5e1;
+    background-color: rgba(255, 255, 255, 0.09);
+    border-radius: 8px;
+    padding: 1px 6px;
+}
+
+.ah-header-count-working {
+    color: #bae6fd;
+    background-color: rgba(56, 189, 248, 0.2);
+}
+
+.ah-header-count-needs_you {
+    color: #111827;
+    background-color: #d7ff3f;
+}
+
+.ah-header-btn {
+    min-width: 20px;
+    height: 20px;
+    padding: 0 5px;
+    border-radius: 6px;
+    font-size: 12px;
+    font-weight: 700;
+    color: #94a3b8;
+    background-color: rgba(255, 255, 255, 0.05);
+    border: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.ah-header-btn:hover,
+.ah-header-btn:focus {
+    color: #ffffff;
+    background-color: rgba(255, 255, 255, 0.14);
+    border-color: rgba(255, 255, 255, 0.22);
+}
+
+.ah-scroll {
+    margin-top: 7px;
+    max-height: 460px;
+}
+
+.ah-list {
+    spacing: 6px;
+}
+
+.ah-empty {
+    font-size: 11px;
+    color: #94a3b8;
+    padding: 10px 4px;
+    text-align: center;
+}
+
+.ah-row {
+    padding: 7px 8px;
+    spacing: 3px;
+    border-radius: 9px;
+    background-color: rgba(255, 255, 255, 0.045);
+    border: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.ah-row-needs_you {
+    background-color: rgba(215, 255, 63, 0.09);
+    border: 1px solid rgba(215, 255, 63, 0.58);
+}
+
+.ah-row-working {
+    border: 1px solid rgba(56, 189, 248, 0.3);
+}
+
+.ah-row-idle {
+    border: 1px solid rgba(148, 163, 184, 0.16);
+}
+
+.ah-row-done {
+    background-color: rgba(255, 255, 255, 0.02);
+    border: 1px solid rgba(148, 163, 184, 0.09);
+}
+
+.ah-row-top {
+    spacing: 5px;
+}
+
+.ah-row-body-btn {
+    padding: 0;
+    margin: 0;
+    border: 0 solid transparent;
+    background-color: transparent;
+    text-align: left;
+}
+
+.ah-row-body-btn:hover {
+    background-color: transparent;
+}
+
+.ah-badge {
+    font-size: 9px;
+    font-weight: 800;
+    letter-spacing: 0.4px;
+    padding: 1px 5px;
+    border-radius: 5px;
+}
+
+.ah-badge-claude {
+    color: #fb923c;
+    background-color: rgba(249, 115, 22, 0.2);
+    border: 1px solid rgba(249, 115, 22, 0.45);
+}
+
+.ah-badge-codex {
+    color: #34d399;
+    background-color: rgba(16, 185, 129, 0.2);
+    border: 1px solid rgba(16, 185, 129, 0.45);
+}
+
+.ah-badge-agy {
+    color: #60a5fa;
+    background-color: rgba(59, 130, 246, 0.2);
+    border: 1px solid rgba(59, 130, 246, 0.45);
+}
+
+.ah-badge-default {
+    color: #cbd5e1;
+    background-color: rgba(148, 163, 184, 0.2);
+    border: 1px solid rgba(148, 163, 184, 0.4);
+}
+
+.ah-dot {
+    font-size: 9px;
+}
+
+.ah-dot-needs_you {
+    color: #d7ff3f;
+}
+
+.ah-dot-working {
+    color: #38bdf8;
+}
+
+.ah-dot-idle {
+    color: #94a3b8;
+}
+
+.ah-dot-done {
+    color: #64748b;
+}
+
+.ah-session-name {
+    font-size: 12px;
+    font-weight: 600;
+    color: #f1f5f9;
+}
+
+.ah-session-name-done {
+    color: #8b9bb0;
+}
+
+.ah-helpers {
+    font-size: 10px;
+    font-weight: 700;
+    color: #7dd3fc;
+    background-color: rgba(56, 189, 248, 0.16);
+    border-radius: 5px;
+    padding: 0 4px;
+}
+
+.ah-subtitle {
+    font-size: 10px;
+    color: #94a3b8;
+}
+
+.ah-subtitle-done {
+    color: #64748b;
+}
+
+.ah-detail {
+    font-size: 11px;
+    color: #cbd5e1;
+}
+
+.ah-detail-needs_you {
+    color: #ebff8c;
+    font-weight: 600;
+}
+
+.ah-detail-done {
+    color: #64748b;
+}
+
+.ah-row-controls {
+    spacing: 4px;
+}
+
+.ah-btn {
+    min-width: 22px;
+    height: 22px;
+    padding: 0 6px;
+    border-radius: 6px;
+    font-size: 11px;
+    font-weight: 700;
+    color: #cbd5e1;
+    background-color: rgba(255, 255, 255, 0.07);
+    border: 1px solid rgba(255, 255, 255, 0.1);
+}
+
+.ah-btn-jump:hover,
+.ah-btn-jump:focus {
+    color: #ffffff;
+    background-color: rgba(56, 189, 248, 0.28);
+    border-color: #38bdf8;
+}
+
+.ah-btn-close:hover,
+.ah-btn-close:focus {
+    color: #fecaca;
+    background-color: rgba(248, 113, 113, 0.24);
+    border-color: #f87171;
+}
+
+.ah-btn-close-armed {
+    color: #ffffff;
+    background-color: rgba(239, 68, 68, 0.42);
+    border-color: #ef4444;
+    font-size: 10px;
+    padding: 0 7px;
+}
+
+.ah-actions {
+    margin-top: 4px;
+    padding-top: 5px;
+    border-top: 1px solid rgba(255, 255, 255, 0.08);
+    spacing: 3px;
+}
+
+.ah-action-row {
+    spacing: 6px;
+}
+
+.ah-action-state {
+    font-size: 10px;
+    font-weight: 700;
+    min-width: 12px;
+}
+
+.ah-action-state-done {
+    color: #34d399;
+}
+
+.ah-action-state-running {
+    color: #38bdf8;
+}
+
+.ah-action-state-failed {
+    color: #f87171;
+}
+
+.ah-action-tool {
+    font-size: 10px;
+    font-weight: 700;
+    color: #94a3b8;
+}
+
+.ah-action-title {
+    font-size: 10px;
+    color: #cbd5e1;
+}
+
+/* Top-bar PanelMenu indicator */
+.ah-panel-box {
+    spacing: 5px;
+    padding: 0 4px;
+}
+
+.ah-panel-dot {
+    font-size: 10px;
+    color: #94a3b8;
+}
+
+.ah-panel-dot-working {
+    color: #38bdf8;
+}
+
+.ah-panel-dot-needs_you {
+    color: #d7ff3f;
+}
+
+.ah-panel-label {
+    font-size: 12px;
+    font-weight: 600;
+}

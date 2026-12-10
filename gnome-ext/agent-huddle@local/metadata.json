@@ -1,0 +1,7 @@
+{
+  "uuid": "agent-huddle@local",
+  "name": "Agent Huddle",
+  "description": "Top-left floating HUD for Claude Code, Codex, and Antigravity sessions with one-click Wayland window jumping.",
+  "shell-version": ["50"],
+  "version": 1
+}

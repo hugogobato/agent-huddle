@@ -1,0 +1,686 @@
+#!/usr/bin/env node
+// Agent Huddle CLI helper for Ubuntu Linux.
+// Zero external dependencies; uses os.userInfo().homedir so it shares state
+// cleanly even when invoked inside agy-profiles with overridden $HOME.
+import { spawn, spawnSync } from "node:child_process";
+import fs from "node:fs";
+import http from "node:http";
+import os from "node:os";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+const REAL_HOME = (() => {
+  try {
+    return os.userInfo().homedir || process.env.HOME || "";
+  } catch {
+    return process.env.HOME || "";
+  }
+})();
+
+const STATE_DIR =
+  process.env.AGENT_HUDDLE_HOME || path.join(REAL_HOME, ".agent-huddle");
+
+const THIS_FILE = (() => {
+  const raw = fileURLToPath(import.meta.url);
+  try {
+    return fs.realpathSync(raw);
+  } catch {
+    return raw;
+  }
+})();
+
+const REPO_ROOT = path.resolve(path.dirname(THIS_FILE), "..");
+const SERVICE_NAME = "agent-huddle.service";
+
+function getDesktopEnv(probeCmd = ["systemctl", "--user", "show-environment"]) {
+  const baseEnv = { ...process.env };
+  const uid = typeof process.getuid === "function" ? process.getuid() : null;
+  if (uid === null) return baseEnv;
+
+  const realRuntimeDir = `/run/user/${uid}`;
+  const realBusPath = `${realRuntimeDir}/bus`;
+  const realBusAddr = `unix:path=${realBusPath}`;
+
+  if (!fs.existsSync(realBusPath)) {
+    return baseEnv;
+  }
+
+  // Test whether the current environment can reach the target desktop service.
+  const probe = spawnSync(probeCmd[0], probeCmd.slice(1), {
+    env: baseEnv,
+    stdio: "ignore",
+    timeout: 2000,
+  });
+
+  if (probe.status === 0 && baseEnv.DBUS_SESSION_BUS_ADDRESS === realBusAddr) {
+    return baseEnv;
+  }
+
+  if (probe.status !== 0 || baseEnv.DBUS_SESSION_BUS_ADDRESS !== realBusAddr) {
+    return {
+      ...baseEnv,
+      HOME: REAL_HOME || baseEnv.HOME,
+      XDG_RUNTIME_DIR: realRuntimeDir,
+      DBUS_SESSION_BUS_ADDRESS: realBusAddr,
+    };
+  }
+
+  return baseEnv;
+}
+
+function readServerInfo() {
+  const serverPath = path.join(STATE_DIR, "server.json");
+  try {
+    const raw = fs.readFileSync(serverPath, "utf8");
+    const info = JSON.parse(raw);
+    if (!info || !Number.isInteger(Number(info.port)) || Number(info.port) <= 0) {
+      return null;
+    }
+    return {
+      port: Number(info.port),
+      token: String(info.token || ""),
+      pid: Number(info.pid || 0),
+      started_at: info.started_at || null,
+    };
+  } catch {
+    return null;
+  }
+}
+
+function readStateFileFallback() {
+  const statePath = path.join(STATE_DIR, "state.json");
+  try {
+    const raw = fs.readFileSync(statePath, "utf8");
+    return JSON.parse(raw);
+  } catch {
+    return null;
+  }
+}
+
+function httpRequest(port, method, pathname, { token = "", body = null, timeoutMs = 2000 } = {}) {
+  return new Promise((resolve, reject) => {
+    const payload = body === null ? null : Buffer.from(JSON.stringify(body), "utf8");
+    const headers = {
+      Accept: "application/json",
+    };
+    if (token) {
+      headers.Authorization = `Bearer ${token}`;
+    }
+    if (payload !== null) {
+      headers["Content-Type"] = "application/json; charset=utf-8";
+      headers["Content-Length"] = String(payload.length);
+    }
+
+    const req = http.request(
+      {
+        host: "127.0.0.1",
+        port,
+        method,
+        path: pathname,
+        headers,
+        timeout: timeoutMs,
+      },
+      (res) => {
+        const chunks = [];
+        res.on("data", (c) => chunks.push(c));
+        res.on("end", () => {
+          const raw = Buffer.concat(chunks).toString("utf8");
+          let json = null;
+          try {
+            json = raw ? JSON.parse(raw) : null;
+          } catch {
+            json = null;
+          }
+          resolve({ status: res.statusCode || 0, json, raw });
+        });
+      }
+    );
+
+    req.on("timeout", () => {
+      req.destroy(new Error("Request timed out"));
+    });
+    req.on("error", reject);
+
+    if (payload !== null) {
+      req.write(payload);
+    }
+    req.end();
+  });
+}
+
+async function queryLiveDaemon() {
+  const info = readServerInfo();
+  if (!info) {
+    return { info: null, health: null, state: null };
+  }
+  try {
+    const healthRes = await httpRequest(info.port, "GET", "/health", { timeoutMs: 1500 });
+    const health =
+      healthRes.status === 200 && healthRes.json?.ok ? healthRes.json : null;
+    if (!health) {
+      return { info, health: null, state: null };
+    }
+    const stateRes = await httpRequest(info.port, "GET", "/state", {
+      token: info.token,
+      timeoutMs: 1500,
+    });
+    const state = stateRes.status === 200 && stateRes.json ? stateRes.json : null;
+    return { info, health, state };
+  } catch {
+    return { info, health: null, state: null };
+  }
+}
+
+function clip(str, max) {
+  const s = String(str ?? "").replace(/\s+/g, " ").trim();
+  if (s.length <= max) return s;
+  return s.slice(0, Math.max(0, max - 1)) + "…";
+}
+
+function formatAgentBadge(agent) {
+  switch (String(agent || "").toLowerCase()) {
+    case "claude":
+      return "[CLAUDE]";
+    case "codex":
+      return "[CODEX]";
+    case "agy":
+      return "[AGY]";
+    default:
+      return `[${String(agent || "?").toUpperCase()}]`;
+  }
+}
+
+function formatTable(rows, columns) {
+  const widths = columns.map((col) => {
+    let w = col.label.length;
+    for (const row of rows) {
+      const val = String(row[col.key] ?? "");
+      if (val.length > w) w = val.length;
+    }
+    return Math.min(w, col.maxWidth || w);
+  });
+
+  const renderLine = (vals) =>
+    vals
+      .map((val, idx) => clip(val, widths[idx]).padEnd(widths[idx], " "))
+      .join("  ")
+      .trimEnd();
+
+  const header = renderLine(columns.map((c) => c.label));
+  const sep = widths.map((w) => "-".repeat(w)).join("  ");
+  const body = rows.map((row) =>
+    renderLine(columns.map((c) => String(row[c.key] ?? "")))
+  );
+  return [header, sep, ...body].join("\n");
+}
+
+function printHelp() {
+  const text = `Agent Huddle CLI (Ubuntu Linux)
+
+Usage:
+  huddle <command> [options]
+
+Commands:
+  status [--json]       Show daemon health and active sessions table
+  ui                    Launch the floating GTK4 HUD window (detached)
+  focus <id-or-prefix>  Focus the session's window / VS Code terminal tab
+  close <id-or-prefix>  Close or dismiss a session
+  restart               Restart agent-huddle.service and verify /health
+  logs [-n <lines>]     Show recent systemd journal logs (and events.log)
+  demo [--clear]        Inject (or clear) 3 synthetic sessions (claude, codex, agy)
+  hooks [status|...]    Run hooks/manage-hooks.mjs (default: status)
+  help, --help, -h      Show this help message
+
+Environment:
+  AGENT_HUDDLE_HOME     Override shared state dir (default: ~/.agent-huddle)
+`;
+  process.stdout.write(text);
+}
+
+async function cmdStatus(args) {
+  const asJson = args.includes("--json");
+  const { info, health, state: liveState } = await queryLiveDaemon();
+  const fallbackState = liveState ? null : readStateFileFallback();
+  const snapshot = liveState || fallbackState || {
+    updated_at: null,
+    daemon_pid: info?.pid || 0,
+    port: info?.port || 0,
+    counts: { total: 0, working: 0, needs_you: 0, idle: 0 },
+    agents: [],
+  };
+
+  const daemonStatus = {
+    running: Boolean(health?.ok),
+    healthy: Boolean(health?.ok),
+    pid: health?.pid || info?.pid || snapshot.daemon_pid || null,
+    port: info?.port || snapshot.port || null,
+    state_dir: STATE_DIR,
+    source: liveState ? "daemon" : fallbackState ? "state.json" : "none",
+  };
+
+  if (asJson) {
+    const out = {
+      ...snapshot,
+      daemon: daemonStatus,
+    };
+    process.stdout.write(JSON.stringify(out, null, 2) + "\n");
+    return;
+  }
+
+  if (daemonStatus.healthy) {
+    console.log(
+      `Daemon: healthy (pid ${daemonStatus.pid}, port 127.0.0.1:${daemonStatus.port})`
+    );
+  } else if (fallbackState) {
+    console.log(
+      `Daemon: offline (showing cached state.json from ${STATE_DIR})`
+    );
+  } else {
+    console.log(`Daemon: offline (no active server.json in ${STATE_DIR})`);
+  }
+
+  const counts = snapshot.counts || { total: 0, working: 0, needs_you: 0, idle: 0 };
+  console.log(
+    `Sessions: ${counts.total} total (${counts.needs_you} needs_you, ${counts.working} working, ${counts.idle} idle)`
+  );
+
+  const agents = Array.isArray(snapshot.agents) ? snapshot.agents : [];
+  if (agents.length === 0) {
+    console.log("\n(no active sessions)");
+    return;
+  }
+
+  console.log("");
+  const rows = agents.map((a) => ({
+    id: a.id || `${a.agent}:${a.session_id}`,
+    agent: formatAgentBadge(a.agent),
+    mood: a.mood || "unknown",
+    project: a.project || "-",
+    host: a.host_label || a.terminal_app || "-",
+    name: a.name || "-",
+    detail: a.detail || "-",
+  }));
+
+  const table = formatTable(rows, [
+    { key: "id", label: "ID", maxWidth: 26 },
+    { key: "agent", label: "AGENT", maxWidth: 8 },
+    { key: "mood", label: "MOOD", maxWidth: 10 },
+    { key: "project", label: "PROJECT", maxWidth: 18 },
+    { key: "host", label: "HOST", maxWidth: 14 },
+    { key: "name", label: "NAME", maxWidth: 28 },
+    { key: "detail", label: "DETAIL", maxWidth: 36 },
+  ]);
+  console.log(table);
+}
+
+async function resolveSessionOrExit(query) {
+  if (!query) {
+    console.error("error: session id or prefix is required");
+    process.exit(2);
+  }
+  const { info, health, state: liveState } = await queryLiveDaemon();
+  if (!info || !health) {
+    console.error(
+      `error: Agent Huddle daemon is not running (checked ${STATE_DIR}/server.json). Try: huddle restart`
+    );
+    process.exit(1);
+  }
+  const agents = Array.isArray(liveState?.agents) ? liveState.agents : [];
+  const q = String(query).trim();
+  const qLow = q.toLowerCase();
+
+  const exact = agents.filter(
+    (a) => a.id === q || a.session_id === q
+  );
+  if (exact.length === 1) {
+    return { info, agent: exact[0] };
+  }
+  if (exact.length > 1) {
+    console.error(`error: "${q}" matches multiple sessions; specify full ID:`);
+    for (const m of exact) {
+      console.error(`  - ${m.id} (${m.name || m.project || m.agent})`);
+    }
+    process.exit(1);
+  }
+
+  let prefixMatches = agents.filter(
+    (a) =>
+      String(a.id || "").startsWith(q) ||
+      String(a.session_id || "").startsWith(q)
+  );
+  if (prefixMatches.length === 0) {
+    prefixMatches = agents.filter(
+      (a) =>
+        String(a.id || "").toLowerCase().startsWith(qLow) ||
+        String(a.session_id || "").toLowerCase().startsWith(qLow)
+    );
+  }
+
+  if (prefixMatches.length === 1) {
+    return { info, agent: prefixMatches[0] };
+  }
+  if (prefixMatches.length > 1) {
+    console.error(`error: prefix "${q}" is ambiguous; matches:`);
+    for (const m of prefixMatches) {
+      console.error(`  - ${m.id} (${m.name || m.project || m.agent})`);
+    }
+    process.exit(1);
+  }
+
+  console.error(`error: no active session matching "${q}". Run "huddle status" to list sessions.`);
+  process.exit(1);
+}
+
+async function cmdFocus(args) {
+  const query = args[0];
+  const { info, agent } = await resolveSessionOrExit(query);
+  const res = await httpRequest(info.port, "POST", "/focus", {
+    token: info.token,
+    body: { id: agent.id, session_id: agent.session_id },
+  });
+  if (res.status !== 200 || !res.json?.ok) {
+    console.error(`error: failed to focus ${agent.id} (HTTP ${res.status})`);
+    process.exit(1);
+  }
+  console.log(
+    `Focused ${agent.id} (${agent.name || agent.project || agent.agent} · ${agent.host_label || "Terminal"})`
+  );
+}
+
+async function cmdClose(args) {
+  const query = args[0];
+  const { info, agent } = await resolveSessionOrExit(query);
+  const res = await httpRequest(info.port, "POST", "/close", {
+    token: info.token,
+    body: { id: agent.id, session_id: agent.session_id },
+  });
+  if (res.status !== 200 || !res.json?.ok) {
+    console.error(`error: failed to close ${agent.id} (HTTP ${res.status})`);
+    process.exit(1);
+  }
+  if (res.json.removed) {
+    console.log(`Dismissed ${agent.id}`);
+  } else {
+    console.log(`Requested VS Code close for ${agent.id}`);
+  }
+}
+
+function cmdUi() {
+  const uiScript = path.join(REPO_ROOT, "gtk-app", "agent-huddle-ui.py");
+  if (!fs.existsSync(uiScript)) {
+    console.error(`error: GTK4 UI script not found at ${uiScript}`);
+    process.exit(1);
+  }
+
+  const env = {
+    ...getDesktopEnv(["systemctl", "--user", "show-environment"]),
+    AGENT_HUDDLE_HOME: STATE_DIR,
+  };
+
+  const child = spawn("python3", [uiScript], {
+    detached: true,
+    stdio: "ignore",
+    env,
+  });
+  child.unref();
+  console.log(`Launched Agent Huddle GTK4 UI (pid ${child.pid})`);
+}
+
+async function cmdRestart() {
+  const env = getDesktopEnv(["systemctl", "--user", "show-environment"]);
+  const res = spawnSync("systemctl", ["--user", "restart", SERVICE_NAME], {
+    env,
+    encoding: "utf8",
+  });
+  if (res.status !== 0) {
+    if (res.stderr) process.stderr.write(res.stderr);
+    console.error(`error: failed to restart ${SERVICE_NAME}`);
+    process.exit(res.status || 1);
+  }
+
+  const deadline = Date.now() + 6000;
+  while (Date.now() < deadline) {
+    const { info, health } = await queryLiveDaemon();
+    if (info && health?.ok) {
+      console.log(
+        `Restarted ${SERVICE_NAME} (pid ${health.pid}, port 127.0.0.1:${info.port})`
+      );
+      return;
+    }
+    await new Promise((r) => setTimeout(r, 150));
+  }
+
+  console.error(
+    `error: ${SERVICE_NAME} restarted, but /health did not respond within 6s. Check: huddle logs`
+  );
+  process.exit(1);
+}
+
+function cmdLogs(args) {
+  let lines = 50;
+  for (let i = 0; i < args.length; i += 1) {
+    if ((args[i] === "-n" || args[i] === "--lines") && i + 1 < args.length) {
+      const n = Number(args[++i]);
+      if (Number.isInteger(n) && n > 0) lines = n;
+    } else if (args[i].startsWith("--lines=")) {
+      const n = Number(args[i].slice("--lines=".length));
+      if (Number.isInteger(n) && n > 0) lines = n;
+    }
+  }
+
+  const env = getDesktopEnv(["systemctl", "--user", "show-environment"]);
+  console.log(`=== journalctl --user -u ${SERVICE_NAME} (last ${lines} lines) ===`);
+  const j = spawnSync(
+    "journalctl",
+    ["--user", "-u", SERVICE_NAME, "-n", String(lines), "--no-pager"],
+    { env, stdio: "inherit" }
+  );
+  if (j.error) {
+    console.error(`(could not run journalctl: ${j.error.message})`);
+  }
+
+  const eventsLog = path.join(STATE_DIR, "events.log");
+  if (fs.existsSync(eventsLog)) {
+    try {
+      const raw = fs.readFileSync(eventsLog, "utf8");
+      const allLines = raw.split(/\r?\n/).filter(Boolean);
+      const tail = allLines.slice(-lines);
+      console.log(`\n=== ${eventsLog} (last ${tail.length} lines) ===`);
+      if (tail.length === 0) {
+        console.log("(empty)");
+      } else {
+        console.log(tail.join("\n"));
+      }
+    } catch (err) {
+      console.error(`(could not read ${eventsLog}: ${err.message})`);
+    }
+  }
+}
+
+async function cmdDemo(args) {
+  const clear = args.includes("--clear");
+  const { info, health } = await queryLiveDaemon();
+  if (!info || !health?.ok) {
+    console.error(
+      `error: Agent Huddle daemon is not running (checked ${STATE_DIR}/server.json). Try: huddle restart`
+    );
+    process.exit(1);
+  }
+
+  const demoSessions = [
+    {
+      agent: "claude",
+      session_id: "demo-claude-01",
+      cwd: REPO_ROOT,
+      in_vscode: true,
+      terminal_app: "vscode",
+      events: [
+        { event: "SessionStart" },
+        {
+          event: "UserPromptSubmit",
+          prompt: "Refactor SSE heartbeat and reconnect handling",
+        },
+        {
+          event: "PreToolUse",
+          tool_name: "Edit",
+          tool_input: { file_path: path.join(REPO_ROOT, "daemon", "server.mjs") },
+        },
+      ],
+    },
+    {
+      agent: "codex",
+      session_id: "demo-codex-01",
+      cwd: path.join(REAL_HOME, "workspace", "api-service"),
+      in_vscode: false,
+      terminal_app: "ptyxis",
+      events: [
+        { event: "SessionStart" },
+        {
+          event: "UserPromptSubmit",
+          prompt: "Migrate auth middleware to rotating keys",
+        },
+        {
+          event: "PreToolUse",
+          tool_name: "AskUserQuestion",
+          tool_input: { question: "Rotate signing keys every 24h or 7d?" },
+        },
+      ],
+    },
+    {
+      agent: "agy",
+      session_id: "demo-agy-01",
+      cwd: path.join(REAL_HOME, "workspace", "docs-site"),
+      in_vscode: true,
+      terminal_app: "vscode",
+      events: [
+        { event: "SessionStart" },
+        {
+          event: "UserPromptSubmit",
+          prompt: "Polish Ubuntu Wayland HUD stylesheet",
+        },
+        { event: "Stop" },
+      ],
+    },
+  ];
+
+  if (clear) {
+    for (const s of demoSessions) {
+      const fullId = `${s.agent}:${s.session_id}`;
+      await httpRequest(info.port, "POST", "/event", {
+        token: info.token,
+        body: {
+          agent: s.agent,
+          session_id: s.session_id,
+          event: "SessionEnd",
+          cwd: s.cwd,
+          agent_pid: 0,
+          in_vscode: s.in_vscode,
+          terminal_app: s.terminal_app,
+        },
+      });
+      await httpRequest(info.port, "POST", "/close", {
+        token: info.token,
+        body: { id: fullId, session_id: s.session_id },
+      });
+    }
+    console.log("Cleared 3 demo sessions (claude, codex, agy).");
+    return;
+  }
+
+  for (const s of demoSessions) {
+    for (const ev of s.events) {
+      const res = await httpRequest(info.port, "POST", "/event", {
+        token: info.token,
+        body: {
+          agent: s.agent,
+          session_id: s.session_id,
+          cwd: s.cwd,
+          agent_pid: 0,
+          agent_ppid: 0,
+          ancestor_pids: [],
+          in_vscode: s.in_vscode,
+          panel: false,
+          terminal_app: s.terminal_app,
+          ...ev,
+        },
+      });
+      if (res.status !== 200 || !res.json?.ok) {
+        console.error(
+          `error: failed injecting ${s.agent}:${s.session_id} (${ev.event}): HTTP ${res.status}`
+        );
+        process.exit(1);
+      }
+    }
+  }
+
+  console.log(
+    "Injected 3 demo sessions: claude (working), codex (needs_you), agy (idle)."
+  );
+  console.log('Run "huddle status" to inspect or "huddle demo --clear" to remove them.');
+}
+
+function cmdHooks(args) {
+  const managePath = path.join(REPO_ROOT, "hooks", "manage-hooks.mjs");
+  if (!fs.existsSync(managePath)) {
+    console.error(`error: hook manager not found at ${managePath}`);
+    process.exit(1);
+  }
+  const subArgs = args.length > 0 ? [...args] : ["status"];
+  const hasRealHome = subArgs.some(
+    (a) => a === "--real-home" || a.startsWith("--real-home=")
+  );
+  if (!hasRealHome && REAL_HOME) {
+    subArgs.push("--real-home", REAL_HOME);
+  }
+  const res = spawnSync(process.execPath, [managePath, ...subArgs], {
+    stdio: "inherit",
+  });
+  process.exit(res.status ?? 0);
+}
+
+async function main() {
+  const argv = process.argv.slice(2);
+  const cmd = argv[0];
+  const rest = argv.slice(1);
+
+  if (!cmd || cmd === "help" || cmd === "--help" || cmd === "-h") {
+    printHelp();
+    return;
+  }
+
+  switch (cmd) {
+    case "status":
+      await cmdStatus(rest);
+      break;
+    case "ui":
+      cmdUi();
+      break;
+    case "focus":
+      await cmdFocus(rest);
+      break;
+    case "close":
+      await cmdClose(rest);
+      break;
+    case "restart":
+      await cmdRestart();
+      break;
+    case "logs":
+      cmdLogs(rest);
+      break;
+    case "demo":
+      await cmdDemo(rest);
+      break;
+    case "hooks":
+      cmdHooks(rest);
+      break;
+    default:
+      console.error(`error: unknown command "${cmd}"\n`);
+      printHelp();
+      process.exit(2);
+  }
+}
+
+main().catch((err) => {
+  console.error(`error: ${err?.message || err}`);
+  process.exit(1);
+});
